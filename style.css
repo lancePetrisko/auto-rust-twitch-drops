@@ -118,6 +118,12 @@ h1 {
     color: #e74c3c;
 }
 
+.btn-rivals.active {
+    background: rgba(145, 71, 255, 0.15);
+    border-color: #9147ff;
+    color: #9147ff;
+}
+
 .run-state-running {
     color: var(--green);
 }
@@ -365,6 +371,31 @@ tr.team-group {
     background: rgba(46, 204, 113, 0.04);
 }
 
+tr.team-hidden {
+    display: none;
+}
+
+tr.team-toggle-row td {
+    padding: 0.35rem 0.4rem;
+    border-top: none;
+}
+
+.team-toggle {
+    background: transparent;
+    color: var(--muted);
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    padding: 0.25rem 0.7rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.team-toggle:hover {
+    color: var(--text);
+    border-color: var(--green);
+}
+
 tr.drop-group-header td {
     padding-top: 1.2rem;
     border-bottom: 1px solid var(--border);
@@ -402,6 +433,33 @@ tr.drop-group-header:first-child td {
     display: flex;
     align-items: center;
     margin-bottom: 0.5rem;
+}
+
+.claimed-names {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-bottom: 0.4rem;
+}
+
+.claimed-hidden {
+    display: none;
+}
+
+.claimed-toggle {
+    background: transparent;
+    color: var(--muted);
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    padding: 0.25rem 0.7rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    margin-bottom: 0.5rem;
+}
+
+.claimed-toggle:hover {
+    color: var(--text);
+    border-color: var(--green);
 }
 
 a {

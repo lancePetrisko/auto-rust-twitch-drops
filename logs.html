@@ -28,6 +28,7 @@
         <div class="stat"><span class="stat-label">Ready To Claim</span><span class="stat-value" id="stat-ready">0</span></div>
         <div class="stat"><span class="stat-label">In Progress</span><span class="stat-value" id="stat-progress">0</span></div>
         <div class="stat"><span class="stat-label">Claimed This Session</span><span class="stat-value" id="stat-claimed">0</span></div>
+        <div class="stat"><span class="stat-label">Stuck Streams Reloaded</span><span class="stat-value" id="stat-reloads">0</span></div>
     </div>
 
     <div class="panel">
@@ -99,6 +100,7 @@ async function refresh() {
     document.getElementById("stat-ready").textContent = data.ready_to_claim;
     document.getElementById("stat-progress").textContent = data.in_progress_count;
     document.getElementById("stat-claimed").textContent = data.session_claimed_count;
+    document.getElementById("stat-reloads").textContent = data.stream_reloads;
 
     if (data.version) {
         document.getElementById("app-version").textContent = "v" + data.version + " \u00b7 ";

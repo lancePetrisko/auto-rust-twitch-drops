@@ -41,7 +41,15 @@ DEFAULT_CONFIG = {
     "page_refresh_seconds": 15,       # how often the dashboard page reloads itself
     "claimed_max_age_days": 21,       # Twitch claims older than this belong to past campaigns and are ignored
     "twitch_item_map": {},            # manual fixes: {"Twitch item name": "facepunch drop name", or "" to ignore}
+    "prioritize_twitch_rivals": False,  # toggled from the Logs page - jump to the Twitch Rivals stream whenever it's live
 }
+
+# Matches the facepunch drop for the official Twitch Rivals broadcast
+# ("Twitch Rivals Broadcast MP5") so it can be prioritized over everything else.
+RIVALS_PATTERN = re.compile(r"rivals", re.IGNORECASE)
+
+def _is_rivals_drop(drop_type):
+    return bool(RIVALS_PATTERN.search(drop_type or ""))
 
 # Twitch shortens some item names on the inventory page ("Rust Isles DB")
 # compared to facepunch ("Double Barrel Shotgun") - these expand the short
@@ -87,6 +95,7 @@ state = {
     "opened_links": set(),   # stream links the watcher opened this session - the extension closes their tabs once done
     "tabs_opened": 0,
     "tabs_closed": 0,
+    "stream_reloads": 0,
 }
 
 # Wakes poll_loop immediately when the run state changes, instead of it
@@ -151,6 +160,24 @@ def load_config():
     _config_cache["mtime"] = mtime
     _config_cache["value"] = config
     return dict(config)
+
+# Flips the Twitch Rivals priority flag from the Logs page button and
+# persists it to config.json so it survives a restart.
+def set_rivals_priority(enabled):
+    config = load_config()
+    if config["prioritize_twitch_rivals"] == enabled:
+        return
+    config["prioritize_twitch_rivals"] = enabled
+    with open(CONFIG_PATH, "w") as f:
+        json.dump(config, f, indent=4)
+    _config_cache["mtime"] = os.path.getmtime(CONFIG_PATH)
+    _config_cache["value"] = config
+
+    with state_lock:
+        state["config"] = dict(config)
+
+    log_event(f"Twitch Rivals priority {'enabled' if enabled else 'disabled'}")
+    control_event.set()
 
 # Load the set of streamers the user has manually marked as claimed
 def load_claimed():
@@ -510,9 +537,17 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
         for team_id in group["team_ids"]:
             members = teams[team_id]["members"]
             group_class = "team-group" if len(members) > 1 else ""
+            # Teams with more than this many streamers bury the claimed/ready
+            # status that matters under a wall of rows, so the extras start
+            # collapsed behind a toggle instead.
+            collapse_after = 4
+            collapsible = len(members) > collapse_after
             for i, (name, link, status) in enumerate(members):
                 badge_class, badge_text = badge_by_status[status]
-                classes = " ".join(c for c in (group_class, "team-start" if i == 0 else "") if c)
+                extra = collapsible and i >= collapse_after
+                classes = " ".join(
+                    c for c in (group_class, "team-start" if i == 0 else "", "team-extra team-hidden" if extra else "") if c
+                )
                 rows.append(
                     f'<tr class="{classes}" data-status="{status}" data-team-id="{team_id}"><td>{html.escape(name)}</td>'
                     f'<td><a href="{html.escape(link)}" target="_blank">{html.escape(link)}</a></td>'
@@ -523,6 +558,19 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
                     f'<input type="checkbox" title="Mark done" onchange="submitClaimForm(this.form)">'
                     f'</form></td></tr>'
                 )
+                if collapsible and i == collapse_after - 1:
+                    hidden_members = members[collapse_after:]
+                    hidden_online = sum(1 for _, _, s in hidden_members if s == "ONLINE")
+                    online_note = f", {hidden_online} online" if hidden_online else ""
+                    show_label = f"Show {len(hidden_members)} more streamer(s){online_note} ▾"
+                    hide_label = f"Hide {len(hidden_members)} streamer(s) ▴"
+                    rows.append(
+                        f'<tr class="team-toggle-row" data-team-id="{team_id}" data-expanded="0"><td colspan="4">'
+                        f'<button type="button" class="team-toggle" '
+                        f'data-expand-label="{html.escape(show_label)}" data-collapse-label="{html.escape(hide_label)}" '
+                        f'onclick="toggleTeamRows(this)">{html.escape(show_label)}</button>'
+                        f'</td></tr>'
+                    )
     streamer_rows = "\n".join(rows) or '<tr><td colspan="4">No streamers found.</td></tr>'
 
     progress_rows = []
@@ -578,11 +626,12 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
         group["members"].extend(orphan_claimed)
 
     claimed_rows = []
-    for drop_type, group in claimed_groups.items():
+    for claimed_id, (drop_type, group) in enumerate(claimed_groups.items()):
         image_html = (
             f'<img src="{html.escape(group["image"])}" alt="{html.escape(drop_type)}" class="drop-thumb">'
             if group["image"] else ""
         )
+        names_html = ", ".join(html.escape(name) for name in group["members"])
         members_html = "".join(f'''
         <div class="progress-item completed">
             <span>✓ {html.escape(name)}</span>
@@ -591,10 +640,16 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
                 <button type="submit" class="undo">Undo</button>
             </form>
         </div>''' for name in group["members"])
+        show_label = f"{len(group['members'])} streamer(s) ▾"
+        hide_label = "Hide ▴"
         claimed_rows.append(f'''
         <div class="claimed-group">
             <div class="claimed-group-header">{image_html}<span class="drop-group-title">{html.escape(drop_type)}</span></div>
-            {members_html}
+            <div class="claimed-names">{names_html}</div>
+            <button type="button" class="claimed-toggle" data-claimed-id="{claimed_id}" data-expanded="0"
+                data-expand-label="{html.escape(show_label)}" data-collapse-label="{html.escape(hide_label)}"
+                onclick="toggleClaimedGroup(this)">{html.escape(show_label)}</button>
+            <div class="claimed-detail claimed-hidden" data-claimed-id="{claimed_id}">{members_html}</div>
         </div>''')
     claimed_html = "\n".join(claimed_rows) or '<p class="muted">Nothing claimed yet.</p>'
 
@@ -609,6 +664,10 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
     else:
         sync_html = '<span class="py-dot py-dot-off"></span>Extension not connected'
 
+    rivals_class = " active" if config["prioritize_twitch_rivals"] else ""
+    rivals_label = "Rivals Priority: " + ("ON" if config["prioritize_twitch_rivals"] else "OFF")
+    rivals_html = f'<button type="button" class="btn-control btn-rivals{rivals_class}" onclick="toggleRivals()">{rivals_label}</button>'
+
     with state_lock:
         state["dashboard_fragments"] = {
             "status_html": status_html,
@@ -616,6 +675,7 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
             "claimed_html": claimed_html,
             "streamer_rows": streamer_rows,
             "sync_html": sync_html,
+            "rivals_html": rivals_html,
             "updated": updated,
         }
 
@@ -623,7 +683,7 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
     # differs from last time - live tabs get updates via /api/dashboard
     # instead, so a static (e.g. paused) state doesn't churn the disk.
     global _last_render_signature
-    signature = (status_html, progress_html, claimed_html, streamer_rows, sync_html, refresh_seconds)
+    signature = (status_html, progress_html, claimed_html, streamer_rows, sync_html, rivals_html, refresh_seconds)
     if signature == _last_render_signature:
         return
     _last_render_signature = signature
@@ -642,6 +702,7 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
     <div class="header-row">
         <div class="py-status"><span class="py-dot"></span>Python watcher running</div>
         <div class="py-status" id="twitch-sync">{sync_html}</div>
+        <span id="rivals-toggle">{rivals_html}</span>
         <a class="btn-open-twitch" href="https://www.twitch.tv/drops/inventory" target="_blank">Open Twitch Drops Inventory</a>
     </div>
     <div id="dashboard-status">{status_html}</div>
@@ -725,6 +786,67 @@ function toggleSortOnline() {{
     applySort();
 }}
 
+let rivalsToggleBusy = false;
+
+function toggleRivals() {{
+    if (rivalsToggleBusy) return;
+    rivalsToggleBusy = true;
+    const enabling = !document.querySelector("#rivals-toggle .btn-rivals").classList.contains("active");
+    fetch("/control/" + (enabling ? "rivals-on" : "rivals-off"), {{ method: "POST" }})
+        .then(refreshDashboard)
+        .catch(() => {{}})
+        .finally(() => {{ rivalsToggleBusy = false; }});
+}}
+
+// Large teams start with their extra streamers collapsed behind a toggle
+// row so a long roster doesn't bury whether a drop is claimed/ready.
+function toggleTeamRows(btn) {{
+    const toggleRow = btn.closest("tr");
+    const teamId = toggleRow.dataset.teamId;
+    const expand = toggleRow.dataset.expanded !== "1";
+    document.querySelectorAll('tr.team-extra[data-team-id="' + teamId + '"]').forEach((row) => {{
+        row.classList.toggle("team-hidden", !expand);
+    }});
+    toggleRow.dataset.expanded = expand ? "1" : "0";
+    btn.textContent = expand ? btn.dataset.collapseLabel : btn.dataset.expandLabel;
+}}
+
+function collectExpandedTeamIds() {{
+    return Array.from(document.querySelectorAll('tr.team-toggle-row[data-expanded="1"]')).map((row) => row.dataset.teamId);
+}}
+
+// Dashboard refreshes patch the streamer table's HTML wholesale, which would
+// otherwise re-collapse any team the user had expanded - put it back open.
+function restoreExpandedTeamIds(teamIds) {{
+    teamIds.forEach((teamId) => {{
+        const toggleRow = document.querySelector('tr.team-toggle-row[data-team-id="' + teamId + '"]');
+        const btn = toggleRow && toggleRow.querySelector(".team-toggle");
+        if (btn && toggleRow.dataset.expanded !== "1") toggleTeamRows(btn);
+    }});
+}}
+
+// Claimed section: each drop just shows a name list by default, with the
+// full per-streamer Undo list behind this toggle.
+function toggleClaimedGroup(btn) {{
+    const claimedId = btn.dataset.claimedId;
+    const expand = btn.dataset.expanded !== "1";
+    const detail = document.querySelector('.claimed-detail[data-claimed-id="' + claimedId + '"]');
+    if (detail) detail.classList.toggle("claimed-hidden", !expand);
+    btn.dataset.expanded = expand ? "1" : "0";
+    btn.textContent = expand ? btn.dataset.collapseLabel : btn.dataset.expandLabel;
+}}
+
+function collectExpandedClaimedIds() {{
+    return Array.from(document.querySelectorAll('.claimed-toggle[data-expanded="1"]')).map((btn) => btn.dataset.claimedId);
+}}
+
+function restoreExpandedClaimedIds(claimedIds) {{
+    claimedIds.forEach((claimedId) => {{
+        const btn = document.querySelector('.claimed-toggle[data-claimed-id="' + claimedId + '"]');
+        if (btn && btn.dataset.expanded !== "1") toggleClaimedGroup(btn);
+    }});
+}}
+
 // Claim/unclaim happen against a background fetch so the row disappears
 // instantly instead of waiting on a full page reload (which used to also
 // re-fetch every drop image and felt like a big lag spike).
@@ -804,16 +926,22 @@ async function refreshDashboard() {{
         if (el) el.innerHTML = html;
     }};
 
+    const expandedTeamIds = collectExpandedTeamIds();
+    const expandedClaimedIds = collectExpandedClaimedIds();
+
     patch("dashboard-status", data.status_html);
     patch("progress-content", data.progress_html);
     patch("claimed-content", data.claimed_html);
     patch("streamer-rows", data.streamer_rows);
     patch("twitch-sync", data.sync_html);
+    patch("rivals-toggle", data.rivals_html);
 
     const updatedEl = document.getElementById("last-updated");
     if (updatedEl && data.updated !== undefined) updatedEl.textContent = data.updated;
 
     applySort();
+    restoreExpandedTeamIds(expandedTeamIds);
+    restoreExpandedClaimedIds(expandedClaimedIds);
     bindClaimForms();
 }}
 
@@ -839,6 +967,7 @@ def build_state_snapshot(since_seq=None):
         session_claimed_count = state["session_claimed_count"]
         tabs_opened = state["tabs_opened"]
         tabs_closed = state["tabs_closed"]
+        stream_reloads = state["stream_reloads"]
         run_state = state["run_state"]
         log_seq = state["log_seq"]
         if since_seq is None:
@@ -858,6 +987,7 @@ def build_state_snapshot(since_seq=None):
         "session_claimed_count": session_claimed_count,
         "tabs_opened": tabs_opened,
         "tabs_closed": tabs_closed,
+        "stream_reloads": stream_reloads,
         "run_state": run_state,
         "version": VERSION,
     }
@@ -914,6 +1044,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._handle_claim()
         elif self.path in ("/control/start", "/control/pause", "/control/stop"):
             self._handle_control()
+        elif self.path in ("/control/rivals-on", "/control/rivals-off"):
+            self._handle_rivals_toggle()
         elif self.path == "/refresh-claimed":
             self._handle_refresh_claimed()
         elif self.path == "/reset-claimed":
@@ -922,6 +1054,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._handle_twitch_status()
         elif self.path == "/api/tabs-closed":
             self._handle_tabs_closed()
+        elif self.path == "/api/stream-health":
+            self._handle_stream_health()
         else:
             self.send_response(404)
             self.end_headers()
@@ -1027,7 +1161,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         length = int(self.headers.get("Content-Length", 0))
         try:
-            closed = json.loads(self.rfile.read(length).decode("utf-8")).get("channels", [])
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            closed = body.get("channels", [])
+            reason = body.get("reason") or "finished"
         except (ValueError, AttributeError):
             self.send_response(400)
             self.end_headers()
@@ -1037,10 +1173,35 @@ class DashboardHandler(BaseHTTPRequestHandler):
             with state_lock:
                 state["tabs_closed"] += len(closed)
                 opened, total_closed = state["tabs_opened"], state["tabs_closed"]
+            label = "duplicate" if reason == "duplicate" else "finished"
             log_event(
-                f"Closed {len(closed)} finished stream tab(s): {', '.join(closed)} "
+                f"Closed {len(closed)} {label} stream tab(s): {', '.join(closed)} "
                 f"(tabs this session: {opened} opened, {total_closed} closed)"
             )
+
+        self.send_response(204)
+        self.end_headers()
+
+    # The extension reports a stuck/buffering stream tab it reloaded (or
+    # gave up reloading after too many attempts in a short window).
+    def _handle_stream_health(self):
+        if not self.headers.get("Origin", "").startswith("chrome-extension://"):
+            self.send_response(403)
+            self.end_headers()
+            return
+
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            channel = body["channel"]
+            reason = body.get("reason") or "unknown"
+            action = body["action"]
+        except (ValueError, KeyError, AttributeError):
+            self.send_response(400)
+            self.end_headers()
+            return
+
+        record_stream_health_event(channel, reason, action)
 
         self.send_response(204)
         self.end_headers()
@@ -1048,6 +1209,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _handle_control(self):
         action = self.path.rsplit("/", 1)[-1]
         request_control(action)
+
+        self.send_response(303)
+        self.send_header("Location", self.headers.get("Referer", "/logs.html"))
+        self.end_headers()
+
+    def _handle_rivals_toggle(self):
+        set_rivals_priority(self.path.endswith("rivals-on"))
 
         self.send_response(303)
         self.send_header("Location", self.headers.get("Referer", "/logs.html"))
@@ -1102,6 +1270,25 @@ def pick_best_streamer(streamers, completed, claimed, in_progress, config):
         if best_key is None or key < best_key:
             best, best_key = (name, link, minutes), key
     return best
+
+# Finds the live Twitch Rivals broadcast, if any, so it can jump the queue
+# ahead of whatever else is being watched. Returns (name, link) or None.
+def pick_rivals_streamer(streamers, completed, claimed):
+    for name, link, status, _team_id, drop_type, _image in streamers:
+        if status == "ONLINE" and name not in completed and name not in claimed and _is_rivals_drop(drop_type):
+            return name, link
+    return None
+
+# Folds a stuck/buffering stream report from the extension into state and
+# logs it. Split out from the HTTP handler so it's testable without a server.
+def record_stream_health_event(channel, reason, action):
+    if action == "reload":
+        with state_lock:
+            state["stream_reloads"] += 1
+            reloads = state["stream_reloads"]
+        log_event(f"Stream tab for {channel} looked stuck ({reason}) — reloaded it (reloads this session: {reloads})")
+    elif action == "give-up":
+        log_event(f"Stream tab for {channel} still stuck ({reason}) after repeated reloads — leaving it, will recheck on next drop switch")
 
 # Opens a streamer's tab and records it for the extension's tab cleanup
 def _open_stream(name, link):
@@ -1173,7 +1360,22 @@ def run_poll_cycle():
         # opening streams until the extension's first snapshot arrives.
         if payload is not None:
             best = pick_best_streamer(streamers, completed, claimed, in_progress, config)
-            if watching:
+            rivals = pick_rivals_streamer(streamers, completed, claimed) if config["prioritize_twitch_rivals"] else None
+
+            if rivals and rivals[0] != watching:
+                # Twitch Rivals priority overrides whatever else is being
+                # watched - it drops back to normal picking on its own once
+                # the Rivals stream goes offline or its drop completes.
+                name, link = rivals
+                minutes = in_progress[name][1] if name in in_progress else config["no_progress_wait_minutes"]
+                from_clause = f" from {watching}" if watching else ""
+                log_event(f"Switching{from_clause} to {name} — Twitch Rivals is live, prioritizing ({link})")
+                _open_stream(name, link)
+                watching = name
+                watch_until = time.time() + minutes * 60
+            elif rivals:
+                pass  # already watching the prioritized Rivals stream
+            elif watching:
                 # Drop a fresh drop for one that's already partway done - but
                 # never hop between two partial drops, to avoid thrashing.
                 if best and best[0] != watching and watching not in in_progress and best[0] in in_progress:

@@ -16,6 +16,12 @@
             "matches": ["https://www.twitch.tv/drops/inventory*"],
             "js": ["inventory.js"],
             "run_at": "document_idle"
+        },
+        {
+            "matches": ["https://www.twitch.tv/*"],
+            "exclude_matches": ["https://www.twitch.tv/drops/inventory*"],
+            "js": ["stream-health.js"],
+            "run_at": "document_idle"
         }
     ]
 }

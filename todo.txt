@@ -1,11 +1,31 @@
-Small updates
-Add a small mention of my name, developemed
-and maintianed by Lance Petrisko with a link
-to my personal site. lancepetrisko.com
+Lots of things to fix
 
-Make version control, start at whatever num
-you want we can control the updates everytime a commit
-is updated. Or maybe there is a better idea 
-
-
-Make the refresh buttons green instead of blue same with order btn
+Done:
+- Tab cleanup: the extension already tracks every tab it opens and closes
+  the ones it's no longer watching every 30s, leaving the currently-watched
+  tab alone so it can't cancel a drop's progress.
+- Teams with more than 4 streamers now start collapsed behind a
+  "Show N more" toggle on the dashboard, so claimed/ready status isn't
+  buried. Click to expand; stays expanded across auto-refreshes.
+- Claimed section now shows a short streamer name list per drop with a
+  "N streamer(s)" dropdown for the full per-streamer Undo list.
+- Added a "Rivals Priority" toggle on the main dashboard (next to the
+  Twitch sync status). When on, the watcher jumps straight to the official
+  Twitch Rivals broadcast ("...Rivals..." drop) the moment it's live,
+  preempting whatever else was being watched, and falls back to normal
+  picking once that stream ends.
+- Fixed streams that lag/never start/buffer forever: a new content script
+  (extension/stream-health.js) watches the <video> on whatever stream tab
+  is open and auto-reloads it if it never starts playing, stalls mid-stream
+  with no progress, or Twitch shows its own player error - capped at 4
+  reloads per 10 min so a genuinely dead stream doesn't reload-spam. Reload
+  counts show on the Logs page ("Stuck Streams Reloaded"). Tests:
+  extension/stream-health.test.js (node --test) and
+  tests/test_stream_health.py (python -m unittest discover -s tests).
+- Fixed duplicate stream tabs for the same channel (two purple tabs for one
+  streamer wasting RAM): every 30s (and right after each inventory sync)
+  the extension now scans all open twitch.tv tabs, groups them by channel,
+  and closes every extra tab for a channel that has more than one open -
+  keeping whichever tab is currently active, or else the most recently
+  accessed one. Reported to the Logs console as "Closed N duplicate stream
+  tab(s)". Tests: extension/background.test.js (node --test).
