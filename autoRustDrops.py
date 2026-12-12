@@ -57,7 +57,7 @@ ITEM_TOKEN_ALIASES = {
 
 # Words too generic to identify a drop on their own ("Rustoria Med Box"
 # shouldn't match "Small Box" just because both are boxes)
-GENERIC_ITEM_TOKENS = {"box", "door", "rifle", "hat"}
+GENERIC_ITEM_TOKENS = {"box", "door", "rifle", "hat", "team", "rust", "drop", "the", "of"}
 
 # Stale extension data gets flagged in the log after this long
 TWITCH_STALE_SECONDS = 15 * 60
@@ -73,7 +73,7 @@ state = {
     "streamers": [],
     "team_by_name": {},
     "members_by_team": {},
-    "drop_types": set(),
+    "drop_types": {},
     "twitch_payload": None,   # last raw inventory snapshot from the browser extension
     "twitch_synced_at": 0,
     "twitch_stale_logged": False,
@@ -163,60 +163,146 @@ def save_claimed(claimed):
     with open(CLAIMED_PATH, "w") as f:
         json.dump(sorted(claimed), f, indent=4)
 
-# Grabs all streamer links
-def get_streamer_links():
-    url = 'https://twitch.facepunch.com/#get-started'
-    response = HTTP_SESSION.get(url, timeout=REQUEST_TIMEOUT)
-    soup = BeautifulSoup(response.text, 'html.parser')
+# Wipes every claimed streamer (claimed.json and memory), e.g. after a new
+# campaign starts and old names linger. Drops the Twitch inventory still
+# lists as claimed are re-added straight away from the last snapshot.
+def reset_claimed():
+    with state_lock:
+        cleared = len(state["claimed"])
+        state["claimed"] = set()
+        state["completed"] = set()
+        state["session_claimed_count"] = 0
+        save_claimed(state["claimed"])
+    log_event(f"Reset claimed list — cleared {cleared} streamer(s)")
 
-    streamer_cards = soup.select(".drop-box")
+    with state_lock:
+        has_payload = state["twitch_payload"] is not None
+    if has_payload:
+        apply_twitch_payload()
+    else:
+        with state_lock:
+            streamers = list(state["streamers"])
+            in_progress = dict(state["in_progress"])
+            watching = state["watching"]
+            config = dict(state["config"])
+        render_dashboard(streamers, set(), in_progress, watching, set(), config)
+    control_event.set()
+
+# Turns a facepunch drop length ("2 Hours", "90 Minutes") into minutes
+def _drop_minutes(card):
+    tag = card.select_one(".drop-box-footer .drop-time")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(hour|minute|min)", tag.get_text(" ", strip=True).lower()) if tag else None
+    if not m:
+        return None
+    return round(float(m.group(1)) * (60 if m.group(2) == "hour" else 1))
+
+# Reads one facepunch drop box: (drop name, image url, words to match it by, minutes)
+def _read_drop_box(card):
+    drop_type_tag = card.select_one(".drop-box-footer .drop-type")
+    drop_type = drop_type_tag.get_text(strip=True) if drop_type_tag else ""
+
+    image_tag = card.select_one(".drop-box-body img")
+    drop_image = image_tag["src"] if image_tag and image_tag.has_attr("src") else ""
+    source_tag = card.select_one(".drop-box-body source")
+    media_url = drop_image or (source_tag["src"] if source_tag and source_tag.has_attr("src") else "")
+
+    # Team drops are labelled "Team X" rather than by item, so the item name
+    # Twitch shows ("Rocket Launcher") is taken from the media file name.
+    item_hint = ""
+    if media_url:
+        item_hint = re.sub(r"[-_]+", " ", os.path.splitext(media_url.rsplit("/", 1)[-1])[0])
+        item_hint = re.sub(r"(\s+\d+)+$", "", item_hint)  # "python-2" is a file variant, not part of the name
+    return drop_type, drop_image, f"{drop_type} {item_hint}".strip(), _drop_minutes(card)
+
+def _login_of(link):
+    return link.rstrip("/").rsplit("/", 1)[-1]
+
+# Scrapes twitch.facepunch.com. The page has three kinds of drops:
+#   - general drops: no streamer, earned on any drops-enabled Rust stream
+#   - streamer drops: one box per streamer (or a co-hosted pair)
+#   - team drops: a "Team X" section listing every member as a tag, next to
+#     one shared drop box. Watching any live member advances the same drop.
+# Returns (streamers, drop_types): streamers is a list of
+# (name, link, status, team_id, drop_type, drop_image) and drop_types maps
+# every drop name to {"match": text to match Twitch item names, "minutes": length}.
+def get_streamer_links():
+    url = "https://twitch.facepunch.com/"
+    response = HTTP_SESSION.get(url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": "Mozilla/5.0"})
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, "html.parser")
 
     streamers = []
-    drop_types = set()  # every drop on the page, including general ones with no streamer
+    drop_types = {}
+    seen_names = set()
     team_id = 0
-    for card in streamer_cards:
-        is_live_card = "is-live" in card.get("class", [])
 
-        # Card can pair two streamers under one box (e.g. co-hosted drop).
-        # Only the one matching drop-box-body's href is the actual live
-        # stream; the other is just listed alongside, not hosting anyone.
-        body_tag = card.select_one(".drop-box-body")
-        target_link = body_tag['href'] if body_tag and body_tag.has_attr('href') else None
-
-        drop_type_tag = card.select_one(".drop-box-footer .drop-type")
-        drop_type = drop_type_tag.text.strip() if drop_type_tag else ""
+    def add_drop(card):
+        drop_type, drop_image, match_text, minutes = _read_drop_box(card)
         if drop_type:
-            drop_types.add(drop_type)
+            drop_types[drop_type] = {"match": match_text, "minutes": minutes}
+        return drop_type, drop_image
 
-        image_tag = card.select_one(".drop-box-body img")
-        drop_image = image_tag['src'] if image_tag and image_tag.has_attr('src') else ""
-
-        card_streamers = []
-        for info_tag in card.select(".drop-box-header a.streamer-info"):
-            name_tag = info_tag.select_one(".streamer-name")
-            if not name_tag:
-                continue
-
-            name = name_tag.text.strip()
-            link = info_tag['href']
-
-            if not is_live_card:
-                status = "OFFLINE"
-            elif target_link is None or link == target_link:
-                status = "ONLINE"
-            else:
-                status = "PAIRED"  # listed alongside the live streamer, not live itself
-
-            card_streamers.append((name, link, status))
-
-        if not card_streamers:
-            continue
-
-        # Each box's streamer(s) are grouped into the same team - they
-        # share one drop reward, so they belong together on the dashboard.
-        for name, link, status in card_streamers:
+    def add_team(members, drop_type, drop_image):
+        nonlocal team_id
+        members = [m for m in members if m[0].lower() not in seen_names]
+        if not members:
+            return
+        for name, link, status in members:
+            seen_names.add(name.lower())
             streamers.append((name, link, status, team_id, drop_type, drop_image))
         team_id += 1
+
+    # Team sections: header column with member tags, drop column beside it
+    team_cards = set()
+    for header in soup.select(".section-header.team-header"):
+        grid = header.find_parent(class_="grid") or header.parent
+        cards = grid.select(".drop-box")
+        if not cards:
+            continue
+        card = cards[0]
+        team_cards.add(id(card))
+        drop_type, drop_image = add_drop(card)
+        if not drop_type:
+            title = header.select_one(".title")
+            drop_type = title.get_text(strip=True) if title else "Team Drop"
+        members = []
+        for tag in header.select("a.tag"):
+            name_tag = tag.select_one(".username")
+            if not name_tag or not tag.has_attr("href"):
+                continue
+            status = "ONLINE" if "is-live" in tag.get("class", []) else "OFFLINE"
+            members.append((name_tag.get_text(strip=True), tag["href"], status))
+        add_team(members, drop_type, drop_image)
+
+    # Every other box: general drops (no streamer) and per-streamer drops
+    for card in soup.select(".drop-box"):
+        if id(card) in team_cards:
+            continue
+        drop_type, drop_image = add_drop(card)
+        is_live_card = "is-live" in card.get("class", [])
+
+        # A card can pair two streamers (co-hosted drop). Only the one
+        # matching the drop-box-body link is actually live.
+        body_tag = card.select_one(".drop-box-body")
+        target_link = body_tag.get("href") or None if body_tag else None
+
+        members = []
+        for info_tag in card.select(".drop-box-header a.streamer-info"):
+            name_tag = info_tag.select_one(".streamer-name")
+            if not name_tag or not info_tag.has_attr("href"):
+                continue
+            link = info_tag["href"]
+            if not is_live_card:
+                status = "OFFLINE"
+            elif target_link is None or _login_of(link).lower() == _login_of(target_link).lower():
+                status = "ONLINE"
+            else:
+                status = "PAIRED"
+            members.append((name_tag.get_text(strip=True), link, status))
+        add_team(members, drop_type, drop_image)
+
+    if not streamers and not drop_types:
+        raise ValueError("facepunch page layout not recognised - no drops found")
 
     return streamers, drop_types
 
@@ -235,8 +321,8 @@ def match_drop_type(item, drop_types, item_map):
 
     item_tokens = _item_tokens(item)
     best, best_score, tied = None, None, False
-    for drop_type in drop_types:
-        drop_tokens = _item_tokens(drop_type)
+    for drop_type, info in drop_types.items():
+        drop_tokens = _item_tokens(info.get("match") or drop_type)
         shared = item_tokens & drop_tokens
         if not shared - GENERIC_ITEM_TOKENS:
             continue
@@ -272,7 +358,9 @@ def match_twitch_payload(payload, streamers, drop_types, config):
 
     members_by_drop = {}
     name_by_login = {}
+    drop_of = {}
     for name, link, _status, _team_id, drop_type, _image in streamers:
+        drop_of[name] = drop_type
         members_by_drop.setdefault(drop_type, set()).add(name)
         name_by_login[link.rstrip("/").rsplit("/", 1)[-1].lower()] = name
         name_by_login.setdefault(name.lower(), name)
@@ -291,7 +379,11 @@ def match_twitch_payload(payload, streamers, drop_types, config):
         if percent >= 100 or drop.get("claimable"):
             completed |= names
         else:
-            total_minutes = drop.get("total_minutes") or 120
+            drop_minutes = next(
+                (drop_types.get(drop_of.get(n), {}).get("minutes") for n in names if drop_of.get(n) in drop_types),
+                None,
+            )
+            total_minutes = drop.get("total_minutes") or drop_minutes or 120
             remaining = int(total_minutes * (100 - percent) / 100)
             for name in names:
                 in_progress[name] = (f"{percent}%", remaining)
@@ -305,6 +397,12 @@ def match_twitch_payload(payload, streamers, drop_types, config):
     for name, progress in list(in_progress.items()):
         for teammate in members_by_team.get(team_of.get(name), []):
             in_progress.setdefault(teammate, progress)
+    # Same for a finished drop: once it hits 100% on one member's stream,
+    # the rest of the team has nothing left to give.
+    for name in list(completed):
+        completed.update(members_by_team.get(team_of.get(name), []))
+    for name in completed:
+        in_progress.pop(name, None)
 
     max_age = config["claimed_max_age_days"]
     for drop in payload.get("claimed", []):
@@ -346,7 +444,7 @@ def apply_twitch_payload():
     with state_lock:
         payload = state["twitch_payload"]
         streamers = list(state["streamers"])
-        drop_types = set(state["drop_types"])
+        drop_types = dict(state["drop_types"])
         config = dict(state["config"])
 
     if payload is None:
@@ -557,7 +655,10 @@ def render_dashboard(streamers, completed, in_progress, watching, claimed, confi
     <div class="panel">
         <div class="panel-header">
             <h2>Claimed</h2>
-            <form method="POST" action="/refresh-claimed"><button type="submit" class="btn-sort">Re-check Twitch</button></form>
+            <div class="panel-actions">
+                <form method="POST" action="/refresh-claimed"><button type="submit" class="btn-sort">Re-check Twitch</button></form>
+                <form method="POST" action="/reset-claimed" onsubmit="return confirm('Clear every claimed streamer? Drops your Twitch inventory still shows as claimed will be added back.')"><button type="submit" class="btn-sort btn-danger">Reset Claimed</button></form>
+            </div>
         </div>
         <div id="claimed-content">{claimed_html}</div>
     </div>
@@ -815,6 +916,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._handle_control()
         elif self.path == "/refresh-claimed":
             self._handle_refresh_claimed()
+        elif self.path == "/reset-claimed":
+            self._handle_reset_claimed()
         elif self.path == "/api/twitch-status":
             self._handle_twitch_status()
         elif self.path == "/api/tabs-closed":
@@ -871,6 +974,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             else:
                 log_event("No data from the browser extension yet — open the Twitch Drops Inventory tab")
 
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.end_headers()
+
+    def _handle_reset_claimed(self):
+        reset_claimed()
         self.send_response(303)
         self.send_header("Location", "/")
         self.end_headers()
@@ -1012,7 +1121,7 @@ def run_poll_cycle():
             streamers, drop_types = get_streamer_links()
         except Exception as e:
             log_event(f"ERROR fetching streamer data from facepunch: {e}")
-            streamers, drop_types = [], set()
+            streamers, drop_types = [], {}
 
         # Precomputed once per cycle so claim requests can do O(1) lookups
         # instead of scanning the full streamer list while holding the lock.
@@ -1025,7 +1134,7 @@ def run_poll_cycle():
 
         with state_lock:
             state["streamers"] = list(streamers)
-            state["drop_types"] = set(drop_types)
+            state["drop_types"] = dict(drop_types)
             state["team_by_name"] = team_by_name
             state["members_by_team"] = members_by_team
             state["config"] = dict(config)

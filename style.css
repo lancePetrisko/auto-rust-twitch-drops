@@ -321,6 +321,19 @@ h1 {
     border-color: var(--green);
 }
 
+.panel-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.btn-sort.btn-danger {
+    color: #e74c3c;
+}
+
+.btn-sort.btn-danger:hover {
+    border-color: #e74c3c;
+}
+
 .btn-sort.active {
     background: rgba(46, 204, 113, 0.12);
     color: var(--green);
