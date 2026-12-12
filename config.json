@@ -1,5 +1,8 @@
 {
     "recheck_interval_minutes": 30,
     "no_progress_wait_minutes": 15,
-    "page_refresh_seconds": 15
+    "page_refresh_seconds": 15,
+    "claimed_max_age_days": 21,
+    "twitch_item_map": {},
+    "prioritize_twitch_rivals": true
 }
