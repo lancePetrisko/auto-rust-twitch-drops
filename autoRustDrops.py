@@ -11,6 +11,7 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+import notify
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -455,6 +456,18 @@ def merge_twitch_status(completed, in_progress, auto_claimed, unmatched):
         # Non-Rust rewards (other games' drops) are expected not to match
         new_unmatched = {i for i in unmatched if "rust" in i.lower()} - state["unmatched_logged"]
         state["unmatched_logged"] |= new_unmatched
+        synced = state["twitch_payload"] is not None
+        claimed = set(state["claimed"])
+        streamers = list(state["streamers"])
+
+    # Before the first snapshot there's nothing real to report
+    if synced:
+        notify.update(
+            {n: p for n, p in in_progress.items() if n not in claimed},
+            completed - claimed,
+            streamers,
+            log_event,
+        )
 
     for name in sorted(newly_claimed):
         log_event(f"Twitch inventory shows {name} as claimed")

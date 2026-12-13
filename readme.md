@@ -46,6 +46,17 @@ Run `autoRustDrops.py`. It opens the dashboard in your browser once the first ch
 #### 5. Keep the Twitch inventory open
 Keep a tab open on https://www.twitch.tv/drops/inventory while the watcher runs. The dashboard's "Open Twitch Drops Inventory" button opens it for you.
 
+## Telegram notifications (optional)
+
+Get one live message showing your watch progress, plus a ping when a drop is ready to claim.
+
+1. In Telegram, message **@BotFather**, send `/newbot` and copy the token it gives you.
+2. Create `telegram.json` in the project folder: `{"bot_token": "your token", "chat_id": ""}`
+3. Send your new bot any message, then run `python notify.py`. It prints your chat ID.
+4. Put the chat ID in `telegram.json` and run `python notify.py` again. You should get a test message.
+
+`telegram.json` is ignored by git. Don't share the token. To turn notifications off, delete the file.
+
 ## Settings
 
 The script creates `config.json` the first time it runs. You can edit it while the program is running, and changes are picked up on the next cycle.
@@ -63,8 +74,9 @@ The script creates `config.json` the first time it runs. You can edit it while t
 3. `extension`: the Chrome extension.
 4. `config.json`: your settings.
 5. `claimed.json`: streamers whose drops you have claimed.
-6. `dashboard.html`, `logs.html`, `style.css`: the web pages the watcher serves.
+6. `logs.html`, `style.css`: web pages the watcher serves. `dashboard.html` is generated on startup and ignored by git, since it contains your claimed list.
 7. `requirements.txt`: the Python libraries the watcher needs.
+8. `notify.py`: Telegram notifications. Its settings live in `telegram.json`.
 
 
 # Twitch Rust Drops Watcher

@@ -4,3 +4,5 @@ __pycache__/
 inventory-live.html
 .venv/
 .extension_setup_done
+dashboard.html
+telegram.json
