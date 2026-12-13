@@ -4,5 +4,5 @@
     "page_refresh_seconds": 15,
     "claimed_max_age_days": 21,
     "twitch_item_map": {},
-    "prioritize_twitch_rivals": true
+    "prioritize_twitch_rivals": false
 }

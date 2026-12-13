@@ -1344,6 +1344,7 @@ def run_poll_cycle():
             watching = state["watching"]
             watch_until = state["watch_until"]
 
+        just_elapsed = None
         if watching:
             # They may have gone offline (or gotten claimed elsewhere) well
             # before the watch timer runs out - drop the "watching" state
@@ -1354,6 +1355,7 @@ def run_poll_cycle():
                 watching = None
             elif time.time() >= watch_until:
                 log_event(f"Done watching {watching} — watch window elapsed")
+                just_elapsed = watching
                 watching = None
 
         # Without inventory data every drop looks unclaimed, so hold off
@@ -1389,11 +1391,19 @@ def run_poll_cycle():
                     watch_until = time.time() + minutes * 60
             elif best:
                 name, link, minutes = best
-                progress = f"{in_progress[name][0]} done, " if name in in_progress else ""
-                log_event(f"Switching to {name} — {progress}watching for {minutes} min ({link})")
-                _open_stream(name, link)
-                watching = name
-                watch_until = time.time() + minutes * 60
+                if name == just_elapsed:
+                    # Still the best pick right after its own watch window ran
+                    # out (e.g. a drop that's nearly done) - extend the same
+                    # tab instead of opening a fresh one for the same channel.
+                    log_event(f"Still best option — extending {name} for {minutes} more min ({link})")
+                    watching = name
+                    watch_until = time.time() + minutes * 60
+                else:
+                    progress = f"{in_progress[name][0]} done, " if name in in_progress else ""
+                    log_event(f"Switching to {name} — {progress}watching for {minutes} min ({link})")
+                    _open_stream(name, link)
+                    watching = name
+                    watch_until = time.time() + minutes * 60
             else:
                 log_event("No eligible streamers online — waiting to recheck")
 

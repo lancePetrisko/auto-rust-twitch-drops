@@ -29,3 +29,12 @@ Done:
   keeping whichever tab is currently active, or else the most recently
   accessed one. Reported to the Logs console as "Closed N duplicate stream
   tab(s)". Tests: extension/background.test.js (node --test).
+- Fixed ad breaks that get stuck and never return to the stream (player
+  itself isn't paused/buffering - the ad plays fine, it just never hands
+  back to the actual stream). stream-health.js now also tracks how long
+  Twitch's ad overlay (data-a-target ad attributes, or "Ad 1 of 2" text as
+  a fallback) has stayed up continuously; past 100s - far longer than any
+  normal ad or ad pod - it's treated as stuck and reloaded through the same
+  throttled reload path as other stalls. New tests in
+  extension/stream-health.test.js cover the stuck-ad case specifically,
+  including the case where the ad's own video is progressing normally.
