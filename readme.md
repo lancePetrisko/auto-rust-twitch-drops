@@ -44,7 +44,9 @@ After updating the project, click **Reload** on the extension in `chrome://exten
 Run `autoRustDrops.py`. It opens the dashboard in your browser once the first check is done.
 
 #### 5. Keep the Twitch inventory open
-Keep a tab open on https://www.twitch.tv/drops/inventory while the watcher runs. The dashboard's "Open Twitch Drops Inventory" button opens it for you.
+Keep a tab open on https://www.twitch.tv/drops/inventory while the watcher runs. The extension reloads it every 2 minutes.
+
+On the stream the watcher is farming, the extension mutes the tab, sets the player to 1% volume and picks the lowest quality. Twitch remembers the quality choice, so switch it back on streams you watch yourself. The dashboard's "Open Twitch Drops Inventory" button opens it for you.
 
 ## Telegram notifications (optional)
 

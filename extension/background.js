@@ -8,7 +8,7 @@ const TABS_CLOSED_URL = "http://127.0.0.1:8787/api/tabs-closed";
 const STREAM_HEALTH_URL = "http://127.0.0.1:8787/api/stream-health";
 const INVENTORY_URL = "https://www.twitch.tv/drops/inventory*";
 const RELOAD_ALARM = "reload-inventory";
-const RELOAD_MINUTES = 5;
+const RELOAD_MINUTES = 2;
 const CLOSE_TABS_ALARM = "close-finished-tabs";
 const CLOSE_TABS_MINUTES = 0.5;
 
@@ -72,6 +72,20 @@ async function closeFinishedTabs() {
     }).catch(() => {});
 }
 
+// True if this is the stream the watcher is farming right now. Mutes the tab
+// first, so farm-tab.js can turn the player's volume on without you hearing it.
+async function prepareFarmTab(tab) {
+    let tabState;
+    try {
+        tabState = await (await fetch(TABS_URL)).json();
+    } catch {
+        return false; // watcher isn't running
+    }
+    if (!tabState.watching || channelOf(tab.url) !== channelOf(tabState.watching)) return false;
+    await chrome.tabs.update(tab.id, { muted: true });
+    return true;
+}
+
 function tabScore(tab) {
     // Highest score wins the "keep" slot: prefer the tab currently focused,
     // then whichever was looked at most recently.
@@ -123,7 +137,11 @@ function tabMaintenance() {
 // `chrome` only exists in the browser - this keeps the file requireable
 // from plain Node for the unit tests below without registering anything.
 if (typeof chrome !== "undefined") {
-    chrome.runtime.onMessage.addListener((message) => {
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+        if (message.type === "farm-tab-check") {
+            prepareFarmTab(sender.tab).then((farming) => sendResponse({ farming }), () => sendResponse({ farming: false }));
+            return true; // reply is sent asynchronously
+        }
         if (message.type === "twitch-status") {
             fetch(SERVER_URL, {
                 method: "POST",
@@ -144,9 +162,12 @@ if (typeof chrome !== "undefined") {
 
     // Twitch doesn't live-update drop progress on the inventory page, so the
     // open inventory tab gets reloaded on a timer to pick up new percentages.
-    // Only created if missing, so each service worker wake-up doesn't reset it.
+    // Only created if missing or on an old interval, so each service worker
+    // wake-up doesn't reset it.
     chrome.alarms.get(RELOAD_ALARM, (alarm) => {
-        if (!alarm) chrome.alarms.create(RELOAD_ALARM, { periodInMinutes: RELOAD_MINUTES });
+        if (alarm?.periodInMinutes !== RELOAD_MINUTES) {
+            chrome.alarms.create(RELOAD_ALARM, { periodInMinutes: RELOAD_MINUTES });
+        }
     });
     chrome.alarms.get(CLOSE_TABS_ALARM, (alarm) => {
         if (!alarm) chrome.alarms.create(CLOSE_TABS_ALARM, { periodInMinutes: CLOSE_TABS_MINUTES });

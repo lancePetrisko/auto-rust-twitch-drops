@@ -71,6 +71,13 @@ GENERIC_ITEM_TOKENS = {"box", "door", "rifle", "hat", "team", "rust", "drop", "t
 # Stale extension data gets flagged in the log after this long
 TWITCH_STALE_SECONDS = 15 * 60
 
+# How soon to try again after facepunch can't be reached
+FETCH_RETRY_SECONDS = 60
+
+# A drop last seen at least this far along that then disappears from the
+# inventory's progress list is treated as finished
+NEARLY_DONE_PERCENT = 90
+
 # Shared state between the polling loop (main thread) and the HTTP handler
 state_lock = threading.Lock()
 state = {
@@ -87,6 +94,7 @@ state = {
     "twitch_synced_at": 0,
     "twitch_stale_logged": False,
     "unmatched_logged": set(),
+    "last_progress": {},      # {streamer: (percent, expected finish time)} - see find_vanished_drops
     "config": dict(DEFAULT_CONFIG),
     "session_claimed_count": 0,
     "log": deque(maxlen=LOG_HISTORY_LIMIT),
@@ -199,6 +207,7 @@ def reset_claimed():
         cleared = len(state["claimed"])
         state["claimed"] = set()
         state["completed"] = set()
+        state["last_progress"] = {}
         state["session_claimed_count"] = 0
         save_claimed(state["claimed"])
     log_event(f"Reset claimed list — cleared {cleared} streamer(s)")
@@ -441,7 +450,24 @@ def match_twitch_payload(payload, streamers, drop_types, config):
 
     return completed, in_progress, auto_claimed, unmatched
 
+# The inventory page doesn't always show a finished drop in a form the
+# extension can read - it can just drop out of the progress list. So a nearly
+# done drop that goes missing, after the time it needed has passed, is ready to
+# claim. The wait keeps a half-loaded page from counting. Call with state_lock held.
+def find_vanished_drops(completed, in_progress, claimed, now):
+    last = state["last_progress"]
+    for name, (percent, remaining) in in_progress.items():
+        last[name] = (int(percent.rstrip("%")), state["twitch_synced_at"] + remaining * 60)
+    for name in list(last):
+        if name in claimed or name in completed:
+            del last[name]
+    return {
+        name for name, (percent, done_at) in last.items()
+        if name not in in_progress and percent >= NEARLY_DONE_PERCENT and now >= done_at
+    }
+
 # Folds one matched Twitch snapshot into state and logs what changed.
+# Adds any vanished-but-finished drops to `completed` in place.
 # Returns True if a drop newly completed or got claimed.
 def merge_twitch_status(completed, in_progress, auto_claimed, unmatched):
     with state_lock:
@@ -450,6 +476,9 @@ def merge_twitch_status(completed, in_progress, auto_claimed, unmatched):
             state["claimed"] |= newly_claimed
             state["session_claimed_count"] += len(newly_claimed)
             save_claimed(state["claimed"])
+        # Without a facepunch list nothing can be matched, so nothing has "vanished"
+        if state["twitch_payload"] is not None and state["streamers"]:
+            completed |= find_vanished_drops(completed, in_progress, state["claimed"], time.time())
         newly_completed = (completed - state["claimed"]) - state["completed"]
         state["completed"] = set(completed)
         state["in_progress"] = dict(in_progress)
@@ -1317,11 +1346,16 @@ def _open_stream(name, link):
 def run_poll_cycle():
         config = load_config()
 
+        fetch_failed = False
         try:
             streamers, drop_types = get_streamer_links()
         except Exception as e:
-            log_event(f"ERROR fetching streamer data from facepunch: {e}")
-            streamers, drop_types = [], {}
+            log_event(f"ERROR fetching streamer data from facepunch, retrying in {FETCH_RETRY_SECONDS}s: {e}")
+            fetch_failed = True
+            # Keep the last good list so one timeout doesn't empty the dashboard
+            # or drop the stream being watched
+            with state_lock:
+                streamers, drop_types = list(state["streamers"]), dict(state["drop_types"])
 
         # Precomputed once per cycle so claim requests can do O(1) lookups
         # instead of scanning the full streamer list while holding the lock.
@@ -1427,6 +1461,8 @@ def run_poll_cycle():
 
         render_dashboard(streamers, completed, in_progress, watching, claimed, config)
 
+        if fetch_failed:
+            return FETCH_RETRY_SECONDS
         return 60 if watching else config["recheck_interval_minutes"] * 60
 
 # Repeatedly runs poll cycles, respecting the Start/Pause/Stop controls
